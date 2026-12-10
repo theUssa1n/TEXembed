@@ -2,10 +2,11 @@ use eframe::egui;
 use egui::{Color32, CursorIcon, Sense, Vec2};
 
 use super::constants::{
-    COLOR_BG, COLOR_GRAD_BLUE_BOTTOM, COLOR_GRAD_GRAY_BOTTOM, COLOR_GRAD_ORANGE_BOTTOM,
-    COLOR_LABEL_BLUE, COLOR_PREVIEW_BG, COLOR_TEXT_SECONDARY, INSPECTOR_CONTENT_WIDTH,
-    INSPECTOR_WIDTH,
+    COLOR_ACCENT_ORANGE, COLOR_BG, COLOR_GRAD_BLUE_BOTTOM, COLOR_GRAD_GRAY_BOTTOM,
+    COLOR_GRAD_ORANGE_BOTTOM, COLOR_LABEL_BLUE, COLOR_PREVIEW_BG, COLOR_TEXT_SECONDARY,
 };
+use super::extras::{card_badge, AuxKind};
+use super::panel_central::chip;
 use super::preview::format_pixel_format;
 use super::state::{AppState, PreviewState};
 use super::widgets::{gradient_button, paint_checkerboard, paint_texture_fitted, property_box};
@@ -15,9 +16,10 @@ pub(super) fn draw(state: &mut AppState, ctx: &egui::Context) {
         return;
     }
 
+    let (panel_width, content_width) = super::layout::inspector_widths(ctx.screen_rect().width());
     egui::SidePanel::right("inspector")
         .resizable(false)
-        .exact_width(INSPECTOR_WIDTH)
+        .exact_width(panel_width)
         .frame(
             egui::Frame::none()
                 .fill(COLOR_BG)
@@ -31,7 +33,7 @@ pub(super) fn draw(state: &mut AppState, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
             ui.scope(|ui| {
-                ui.set_max_width(INSPECTOR_CONTENT_WIDTH);
+                ui.set_max_width(content_width);
                 draw_save_actions(state, ui);
             });
             ui.add_space(6.0);
@@ -40,7 +42,7 @@ pub(super) fn draw(state: &mut AppState, ctx: &egui::Context) {
                 egui::ScrollArea::vertical()
                     .id_salt("inspector_scroll")
                     .show(ui, |ui| {
-                        ui.set_max_width(INSPECTOR_CONTENT_WIDTH);
+                        ui.set_max_width(content_width);
                         ui.spacing_mut().item_spacing.y = 12.0;
                         draw_selected_texture(state, ctx, ui);
                     });
@@ -94,23 +96,6 @@ fn draw_save_actions(state: &mut AppState, ui: &mut egui::Ui) {
             state.save_changes();
         }
     }
-
-    egui::CollapsingHeader::new("Export")
-        .default_open(false)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            if gradient_button(
-                ui,
-                state.can_export_all(),
-                "Export all as DDS",
-                Vec2::new(ui.available_width(), 26.0),
-                COLOR_GRAD_GRAY_BOTTOM,
-            )
-            .clicked()
-            {
-                state.export_all_dds();
-            }
-        });
 }
 
 fn draw_selected_texture(state: &mut AppState, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -139,22 +124,36 @@ fn draw_selected_texture(state: &mut AppState, ctx: &egui::Context, ui: &mut egu
     } else {
         dds.name.clone()
     };
-    ui.label(
-        egui::RichText::new(name)
-            .color(Color32::WHITE)
-            .size(14.0)
-            .strong(),
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(name)
+                .color(Color32::WHITE)
+                .size(14.0)
+                .strong(),
+        )
+        .wrap(),
     );
-    ui.add_space(4.0);
+    ui.add_space(2.0);
     ui.spacing_mut().item_spacing.y = 8.0;
-    property_box(ui, "Width", &dds.width.to_string());
-    property_box(ui, "Height", &dds.height.to_string());
     let depth = super::volume::volume_depth(dds.bytes.as_ref());
-    if depth > 1 {
-        property_box(ui, "Depth (volumetric)", &format!("{depth} (3D texture)"));
-    }
-    property_box(ui, "Compression", &format_pixel_format(dds.bytes.as_ref()));
-    property_box(ui, "Mipmaps", &dds.mipmap_count.to_string());
+    let kind = match card_badge(dds.bytes.as_ref()) {
+        Some("CUBE") => "Cubemap".to_string(),
+        Some(_) => format!("3D ({depth})"),
+        None => "2D".to_string(),
+    };
+    ui.columns(2, |cols| {
+        property_box(&mut cols[0], "Width", &dds.width.to_string());
+        property_box(&mut cols[1], "Height", &dds.height.to_string());
+    });
+    ui.columns(2, |cols| {
+        property_box(&mut cols[0], "Mipmaps", &dds.mipmap_count.to_string());
+        property_box(&mut cols[1], "Type", &kind);
+    });
+    property_box(
+        &mut *ui,
+        "Compression",
+        &format_pixel_format(dds.bytes.as_ref()),
+    );
     ui.add_space(6.0);
     draw_texture_actions(state, ui);
 }
@@ -167,9 +166,22 @@ fn draw_thumbnail(
     index: usize,
 ) {
     state.enqueue_preview_load(tab_id, index);
-    let preview_size = ui.available_width();
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::splat(preview_size), Sense::click() | Sense::drag());
+    // Square when there is room, but never taller than about a third of the
+    // window, so the actions below stay visible on 1080p and smaller screens.
+    let preview_width = ui.available_width();
+    let preview_height = preview_width.min((ctx.screen_rect().height() * 0.34).max(150.0));
+    let backup = state
+        .tab_by_id(tab_id)
+        .and_then(|tab| tab.replace_backups.get(&index))
+        .map(|backup| backup.bytes.clone());
+    if backup.is_none() {
+        state.x.compare_original = false;
+    }
+    let showing_original = state.x.compare_original && backup.is_some();
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(preview_width, preview_height),
+        Sense::click() | Sense::drag(),
+    );
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     ui.painter()
         .rect_filled(rect, egui::Rounding::same(4.0), COLOR_PREVIEW_BG);
@@ -183,8 +195,23 @@ fn draw_thumbnail(
             Color32::from_rgb(26, 26, 30),
         );
     }
-    if let Some(PreviewState::Ready(texture)) = state.previews.get(&(tab_id, index)) {
+    if showing_original {
+        if let Some(bytes) = &backup {
+            if let Some(texture) = state.x.aux.get(ctx, bytes, AuxKind::Thumb) {
+                paint_texture_fitted(ui, content_rect, &texture);
+            }
+        }
+    } else if let Some(PreviewState::Ready(texture)) = state.previews.get(&(tab_id, index)) {
         paint_texture_fitted(ui, content_rect, texture);
+    }
+    if showing_original {
+        ui.painter().text(
+            rect.left_top() + Vec2::new(8.0, 8.0),
+            egui::Align2::LEFT_TOP,
+            "ORIGINAL",
+            egui::FontId::new(11.0, egui::FontFamily::Proportional),
+            COLOR_ACCENT_ORANGE,
+        );
     }
 
     let is_dragging_file = ctx.input(|input| !input.raw.hovered_files.is_empty());
@@ -225,6 +252,20 @@ fn draw_thumbnail(
             "Drag & drop a DDS file to replace this texture",
         );
     }
+
+    // Before / after switch, only for textures replaced in this session.
+    if backup.is_some() {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if chip(ui, "Replaced", !showing_original).clicked() {
+                state.x.compare_original = false;
+            }
+            if chip(ui, "Original", showing_original).clicked() {
+                state.x.compare_original = true;
+            }
+        });
+    }
 }
 
 fn draw_transparency_toggle(state: &mut AppState, ui: &mut egui::Ui) {
@@ -256,9 +297,37 @@ fn draw_transparency_toggle(state: &mut AppState, ui: &mut egui::Ui) {
 }
 
 fn draw_texture_actions(state: &mut AppState, ui: &mut egui::Ui) {
+    let half = |ui: &egui::Ui| (ui.available_width() - 8.0) / 2.0;
+    // Replace-type actions share a row, export-type actions share the next one.
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let width = (ui.available_width() - 8.0) / 2.0;
+        let width = half(ui);
+        if gradient_button(
+            ui,
+            true,
+            "Replace",
+            Vec2::new(width, 26.0),
+            COLOR_GRAD_ORANGE_BOTTOM,
+        )
+        .clicked()
+        {
+            state.replace_selected();
+        }
+        if gradient_button(
+            ui,
+            state.can_batch_replace(),
+            "Batch Replace...",
+            Vec2::new(width, 26.0),
+            COLOR_GRAD_ORANGE_BOTTOM,
+        )
+        .clicked()
+        {
+            state.open_batch_replace_dialog();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let width = half(ui);
         if gradient_button(
             ui,
             true,
@@ -272,42 +341,25 @@ fn draw_texture_actions(state: &mut AppState, ui: &mut egui::Ui) {
         }
         if gradient_button(
             ui,
-            true,
-            "Replace",
+            state.can_export_all(),
+            "Export all",
             Vec2::new(width, 26.0),
-            COLOR_GRAD_ORANGE_BOTTOM,
+            COLOR_GRAD_GRAY_BOTTOM,
         )
         .clicked()
         {
-            state.replace_selected();
+            state.export_all_dds();
         }
     });
-    ui.add_space(6.0);
-    egui::CollapsingHeader::new("Tools")
-        .default_open(false)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            if gradient_button(
-                ui,
-                state.can_batch_replace(),
-                "Batch Replace...",
-                Vec2::new(ui.available_width(), 26.0),
-                COLOR_GRAD_ORANGE_BOTTOM,
-            )
-            .clicked()
-            {
-                state.open_batch_replace_dialog();
-            }
-            if gradient_button(
-                ui,
-                true,
-                "Export PNG",
-                Vec2::new(ui.available_width(), 26.0),
-                COLOR_GRAD_GRAY_BOTTOM,
-            )
-            .clicked()
-            {
-                state.export_selected_png();
-            }
-        });
+    if gradient_button(
+        ui,
+        true,
+        "Export PNG",
+        Vec2::new(ui.available_width(), 26.0),
+        COLOR_GRAD_GRAY_BOTTOM,
+    )
+    .clicked()
+    {
+        state.export_selected_png();
+    }
 }

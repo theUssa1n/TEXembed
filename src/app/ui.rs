@@ -42,6 +42,10 @@ impl AppState {
 }
 
 impl eframe::App for AppState {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.persist_settings();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame_tooltip = None;
 
@@ -49,6 +53,13 @@ impl eframe::App for AppState {
         self.process_load_results(ctx);
         self.process_ipc_messages(ctx);
         self.initialize_style(ctx);
+        self.init_layout(ctx);
+        self.track_window(ctx);
+        self.x.aux.poll(ctx);
+        if self.x.aux.is_busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+        self.sync_selection_tab();
 
         let full_preview = self.active_full_preview_key();
         self.previews.retain_full(full_preview);
@@ -66,6 +77,70 @@ impl eframe::App for AppState {
 }
 
 impl AppState {
+    /// Picks zoom, window size and card size from the monitor the first time
+    /// the window is shown, so 1080p, 1440p and 4K all start well balanced.
+    /// User choices saved in `settings.ini` always win over the automatic ones.
+    fn init_layout(&mut self, ctx: &egui::Context) {
+        let width = ctx.screen_rect().width();
+        match self.x.layout_stage {
+            0 => {
+                self.x.layout_frames += 1;
+                let monitor = ctx.input(|i| i.viewport().monitor_size);
+                if monitor.is_none() && self.x.layout_frames < 6 {
+                    ctx.request_repaint();
+                    return;
+                }
+                let monitor = monitor.unwrap_or(egui::vec2(1920.0, 1080.0));
+                let auto = super::layout::auto_zoom(monitor);
+                self.x.auto_zoom = auto;
+                let zoom = self.x.settings.zoom.unwrap_or(auto);
+                ctx.set_zoom_factor(zoom);
+                self.x.current_zoom = zoom;
+                self.x.layout_stage = 1;
+                ctx.request_repaint();
+            }
+            1 => {
+                // One frame later the new zoom is active, so sizes below are in
+                // the same points the window is measured in.
+                let zoom = ctx.zoom_factor();
+                self.x.current_zoom = zoom;
+                if self.x.settings.window_size.is_none() {
+                    let monitor = ctx
+                        .input(|i| i.viewport().monitor_size)
+                        .unwrap_or(egui::vec2(1920.0, 1080.0));
+                    let size = super::layout::default_window_size(monitor, zoom);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                    if let Some(cmd) = egui::ViewportCommand::center_on_screen(ctx) {
+                        ctx.send_viewport_cmd(cmd);
+                    }
+                }
+                if self.x.card_size <= 0.0 {
+                    self.x.card_size = self
+                        .x
+                        .settings
+                        .card_size
+                        .unwrap_or_else(|| super::layout::default_card_size(width));
+                }
+                self.x.layout_stage = 2;
+                ctx.request_repaint();
+            }
+            _ => {
+                if self.x.card_size <= 0.0 {
+                    self.x.card_size = super::layout::default_card_size(width);
+                }
+            }
+        }
+    }
+
+    /// Remembers zoom and window size for `settings.ini` (saved on exit).
+    fn track_window(&mut self, ctx: &egui::Context) {
+        self.x.current_zoom = ctx.zoom_factor();
+        let size = ctx.screen_rect().size();
+        if self.x.layout_stage >= 2 && size.x > 300.0 && size.y > 300.0 {
+            self.x.window_points = size;
+        }
+    }
+
     fn initialize_style(&mut self, ctx: &egui::Context) {
         if !self.style_initialized {
             let mut style = (*ctx.style()).clone();
@@ -100,17 +175,31 @@ impl AppState {
             ctx.set_style(style);
             self.style_initialized = true;
 
-            self.icon_open_file =
-                load_png_icon(ctx, "open_file_icon", include_bytes!("../../open-file.png"));
+            self.icon_open_file = load_png_icon(
+                ctx,
+                "open_file_icon",
+                include_bytes!("../../assets/icons/open-file.png"),
+            );
             self.icon_open_folder = load_png_icon(
                 ctx,
                 "open_folder_icon",
-                include_bytes!("../../open-folder.png"),
+                include_bytes!("../../assets/icons/open-folder.png"),
             );
-            self.icon_logs = load_png_icon(ctx, "logs_icon", include_bytes!("../../logs.png"));
-            self.icon_about = load_png_icon(ctx, "about_icon", include_bytes!("../../about.png"));
-            self.icon_tweaks =
-                load_png_icon(ctx, "tweaks_icon", include_bytes!("../../tweaks.png"));
+            self.icon_logs = load_png_icon(
+                ctx,
+                "logs_icon",
+                include_bytes!("../../assets/icons/logs.png"),
+            );
+            self.icon_about = load_png_icon(
+                ctx,
+                "about_icon",
+                include_bytes!("../../assets/icons/about.png"),
+            );
+            self.icon_tweaks = load_png_icon(
+                ctx,
+                "tweaks_icon",
+                include_bytes!("../../assets/icons/tweaks.png"),
+            );
         }
     }
 

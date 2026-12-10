@@ -15,6 +15,8 @@ enum DecodeTarget {
     Thumbnail,
     FullPreview,
     FullResolution,
+    /// Full preview of one specific mip level (clamped to the available ones).
+    Level(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -315,6 +317,16 @@ pub(super) fn decode_dds_full_preview(dds_bytes: &[u8]) -> Result<DecodedPreview
     decode_preview(dds_bytes, DecodeTarget::FullPreview)
 }
 
+/// Full-size preview of mip `level` (0 = largest).
+pub(super) fn decode_dds_level(dds_bytes: &[u8], level: usize) -> Result<DecodedPreview, String> {
+    decode_preview(dds_bytes, DecodeTarget::Level(level))
+}
+
+/// Number of mip levels the preview decoder can actually read.
+pub(super) fn readable_mip_levels(dds_bytes: &[u8]) -> usize {
+    PreviewSource::read(dds_bytes).map_or(1, |source| source.mipmaps.len().max(1))
+}
+
 pub(super) fn decode_dds_rgba(dds_bytes: &[u8]) -> Result<DecodedPreview, String> {
     decode_preview(dds_bytes, DecodeTarget::FullResolution)
 }
@@ -329,13 +341,17 @@ fn decode_preview(dds_bytes: &[u8], target: DecodeTarget) -> Result<DecodedPrevi
     };
     let level = if let Some(size) = thumbnail_size {
         source.thumbnail_mip(size)?
+    } else if let DecodeTarget::Level(level) = target {
+        level.min(source.mipmaps.len().saturating_sub(1))
     } else {
         0
     };
     let size = source.display_dimensions(level)?;
     let byte_count = match target {
         DecodeTarget::FullResolution => rgba_len(size)?,
-        DecodeTarget::Thumbnail | DecodeTarget::FullPreview => preview_rgba_len(size)?,
+        DecodeTarget::Thumbnail | DecodeTarget::FullPreview | DecodeTarget::Level(_) => {
+            preview_rgba_len(size)?
+        }
     };
     let mip = source.mipmaps[level];
     let pixels = if !source.cubemap && mip.depth == 1 {

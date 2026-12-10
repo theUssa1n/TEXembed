@@ -1,14 +1,17 @@
 pub mod constants;
+mod extras;
 mod grid_layout;
 pub mod icons;
 mod inspector;
 pub mod ipc;
+pub mod layout;
 mod loading;
 pub mod panel_central;
 pub mod panels_shell;
 pub mod preview;
 mod preview_cache;
 mod search;
+pub mod settings;
 pub mod state;
 pub mod ui;
 pub mod volume;

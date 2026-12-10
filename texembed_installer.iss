@@ -4,7 +4,7 @@
 #define MyAppName "TEXembed"
 #define MyAppPublisher "SplitSecond Community"
 #define MyAppExeName "texembed.exe"
-#define MyAppVersion "0.2.0"
+#define MyAppVersion "0.5.0"
 
 [Setup]
 ; NOTE: The value of AppId uniquely identifies this application.
@@ -33,7 +33,7 @@ MinVersion=10.0
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#MyAppExeName}
-SetupIconFile=icon.ico
+SetupIconFile=assets\icon.ico
 ChangesAssociations=yes
 
 

@@ -206,6 +206,7 @@ pub(super) struct AppState {
     pub(super) tooltip_since: Option<Instant>,
     pub(super) frame_tooltip: Option<(egui::Id, &'static str)>,
     pub(super) show_transparency_bg: bool,
+    pub(super) x: super::extras::Extras,
 }
 
 #[derive(Clone)]
@@ -311,6 +312,7 @@ impl Default for AppState {
             tooltip_since: None,
             frame_tooltip: None,
             show_transparency_bg: true,
+            x: super::extras::Extras::default(),
         }
     }
 }
@@ -319,10 +321,19 @@ pub fn create_app(
     rx: std::sync::mpsc::Receiver<String>,
     file_to_open: Option<std::path::PathBuf>,
 ) -> Box<dyn eframe::App> {
+    let settings = super::settings::Settings::load();
     let mut app_state = AppState {
         ipc_receiver: Some(rx),
+        show_transparency_bg: settings.transparency.unwrap_or(true),
         ..Default::default()
     };
+    app_state.x.sort = settings
+        .sort
+        .as_deref()
+        .map(super::extras::SortMode::from_key)
+        .unwrap_or_default();
+    app_state.x.card_size = 0.0;
+    app_state.x.settings = settings;
     if let Some(path) = file_to_open {
         app_state.queue_file_load(path);
     }
@@ -838,11 +849,21 @@ impl AppState {
             return;
         };
         self.show_batch_replace_dialog = true;
+        self.x.batch_only = None;
         self.batch_replace_tab_id = Some(tab_id);
         self.batch_replace_entries.clear();
         self.batch_replace_unused_sources.clear();
         self.batch_replace_groups.clear();
         self.batch_replace_applied.clear();
+    }
+
+    /// Opens Batch Replace limited to the selected textures.
+    pub(super) fn open_batch_replace_for_selection(&mut self) {
+        let only: std::collections::HashSet<usize> = self.selected_indices().into_iter().collect();
+        self.open_batch_replace_dialog();
+        if !only.is_empty() {
+            self.x.batch_only = Some(only);
+        }
     }
 
     pub(super) fn total_textures_in_tab(tab: &Tab) -> usize {
@@ -965,13 +986,23 @@ impl AppState {
                 });
                 if let Some((name, note)) = replacement {
                     self.invalidate_preview(tab_id, index);
+                    self.x.undo_stack.push((tab_id, index));
                     if let Some(note) = note {
                         self.log(&note);
                     }
                     self.log(&format!("Replaced texture: {name}"));
                 }
             }
-            Err(error) => self.report_error(error),
+            Err(error) => {
+                // A shape mismatch is explained in a dialog (with the option to
+                // allow it) instead of only landing in the log.
+                if let Some(conflict) = self.conflict_from_error(tab_id, index, path, &error) {
+                    self.log(&error);
+                    self.x.conflict = Some(conflict);
+                } else {
+                    self.report_error(error);
+                }
+            }
         }
     }
 
@@ -1040,6 +1071,14 @@ impl AppState {
             self.resize_on_replace,
         );
         self.batch_replace_entries = entries;
+        // "Replace from folder (selected only)": every other row starts unticked.
+        if let Some(only) = &self.x.batch_only {
+            for entry in &mut self.batch_replace_entries {
+                if !only.contains(&entry.target_index) {
+                    entry.included = false;
+                }
+            }
+        }
         self.batch_replace_unused_sources = unused_sources;
         self.error_message = None;
         self.log("Scanned batch replace folder.");

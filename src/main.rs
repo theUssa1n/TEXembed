@@ -58,9 +58,10 @@ fn run() -> Result<(), String> {
     });
     let icon = load_icon();
 
+    let saved_window_size = app::settings::Settings::load().window_size;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT])
+            .with_inner_size(saved_window_size.unwrap_or([MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT]))
             .with_min_inner_size([MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT])
             .with_title(APP_NAME)
             .with_icon(icon.unwrap_or_default()),

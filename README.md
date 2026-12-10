@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="appicon.png" alt="TEXembed logo" width="140">
+<img src="assets/appicon.png" alt="TEXembed logo" width="140">
 
 # TEXembed
 
@@ -26,6 +26,8 @@ Open `.textures` and `.streamtex` containers, preview every DDS inside them, exp
 - [Supported files](#supported-files)
 - [Installation](#installation)
 - [Quick start](#quick-start)
+- [Browsing and inspecting](#browsing-and-inspecting)
+- [Settings and display scaling](#settings-and-display-scaling)
 - [Replacing textures](#replacing-textures)
 - [Batch Replace](#batch-replace)
 - [Tweaks panel](#tweaks-panel)
@@ -44,13 +46,16 @@ Open `.textures` and `.streamtex` containers, preview every DDS inside them, exp
 
 - **Open `.textures` and `.streamtex` files** by drag and drop, from the left rail buttons, or by double-clicking them in Explorer once the installer has registered the extensions.
 - **Texture grid with live previews** of every DDS inside the container, with mipmapped thumbnails so large textures stay clean at small sizes.
-- **Inspector panel** showing the properties of the selected texture (name, size, mipmap count, pixel format and more).
-- **Full Preview mode** with mouse-wheel zoom, drag-to-pan, a Reset button, and a transparency background toggle for checking alpha channels.
+- **Inspector panel** showing the properties of the selected texture (name, size, mipmap count, type, compression), with **Replace / Batch Replace** and **Export DDS / Export all** one click away.
+- **Sort, filter and multi-select**: sort the grid, filter by Modified / Cubemap / 3D / pixel format (DXT1 to DXT5 and A8R8G8B8, including the obsolete DXT2 and DXT4), and select several textures with `Ctrl` / `Shift` click to export, revert or batch-replace just those.
+- **Full Preview mode** with mouse-wheel zoom, drag-to-pan, **1:1** and Reset buttons, a transparency background toggle, **channel isolation** (R, G, B, A, RGB), a **mip level** picker and single **slice / cube face** viewing.
+- **Original vs Replaced** comparison for every texture you replaced in this session, in the Inspector and in Full Preview.
 - **Export** the selected texture as DDS (optionally PNG too), or **Export all as DDS** into a folder.
-- **Replace** a texture with your own DDS through a file dialog, or just **drag a DDS onto the preview thumbnail** in the Inspector. Changes stay in memory with **Undo** until you save.
+- **Replace** a texture with your own DDS through a file dialog, or just **drag a DDS onto the preview thumbnail** in the Inspector. Changes stay in memory with **Undo** (`Ctrl + Z`) until you save. A replacement that does not match shows a side-by-side dialog explaining why, with an option to allow it.
 - **Batch Replace**: match a whole folder of DDS files against the open container (by name or by index) and replace everything in one step.
 - **Open folder view** and **Shared view**: browse many files at once in a single combined gallery, or open each file in its own tab.
-- **Tabs and shortcuts**: `Ctrl + Tab` switches files, `Ctrl + W` closes the current one, `Ctrl + S` saves, `Ctrl + F` searches.
+- **Tabs and shortcuts**: `Ctrl + Tab` switches files, `Ctrl + W` closes the current one, `Ctrl + S` saves, `Ctrl + F` searches, `Ctrl + Z` undoes the last replace. See [Keyboard shortcuts](#keyboard-shortcuts).
+- **Balanced on any screen**: the UI scale, window size and panel widths adapt to the monitor (small laptops up to 4K) and your preferences are remembered. See [Settings and display scaling](#settings-and-display-scaling).
 - **Search by name**: `Ctrl + F` opens a find box that filters the grid live (every word must match, case-insensitive). `Enter` selects the first match and `Esc` closes the search.
 - **Unsaved-changes protection**: closing the window with unsaved tabs asks whether to save and quit, quit without saving, or cancel.
 - **Cubemaps and 3D (volume) textures** are previewed as a cross layout and a flat slice atlas respectively. See [Special texture types](#special-texture-types).
@@ -112,6 +117,43 @@ When you drop several files at once, TEXembed asks whether to open them in **Sha
 | `Ctrl + W`   | Close the current file                                                  |
 | `Ctrl + S`   | Save changes to disk                                                    |
 | `Ctrl + F`   | Search textures by name (`Enter` selects the first match, `Esc` closes) |
+| `Ctrl + Z`   | Undo the most recent replace that has not been saved                    |
+| `Ctrl + A`   | Select every texture currently shown in the grid                        |
+| Arrow keys   | Move the selection (hold `Shift` to extend it)                          |
+| `Enter`      | Open Full Preview of the selected texture                               |
+| `Esc`        | Clear a multi-selection                                                 |
+| `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Zoom the whole UI in, out, or back to default            |
+
+## Browsing and inspecting
+
+**Grid toolbar.** Above the grid you can:
+
+- **Sort** by file order, name, largest first, or modified first (sorting is available in a single file's grid; the grouped Shared view keeps file order).
+- **Filter** with the chips **Modified**, **Cubemap** and **3D**, and the format menu (DXT1, DXT2, DXT3, DXT4, DXT5, A8R8G8B8). Active chips combine, and they also narrow a `Ctrl + F` search. **Clear filters** resets them.
+- Change the **thumbnail size** with the Size slider.
+
+Cubemaps and 3D textures carry a small **CUBE** / **3D** badge, and hovering a card shows its name, size, format, mip count and whether it has unsaved changes.
+
+**Multi-select.** `Ctrl` + click toggles one texture, `Shift` + click selects a range, `Ctrl + A` selects everything shown. A bar then offers **Export selected...**, **Replace from folder...** (Batch Replace limited to the selection), **Revert selected** and **Deselect**.
+
+**Full Preview tools.** Besides zoom and pan, the bar above the image lets you:
+
+- isolate a **channel** (RGBA, RGB, R, G, B, A),
+- pick a **mip level**,
+- view one **slice** of a 3D texture or one **face** of a cubemap,
+- jump to **1:1** pixels, and
+- switch to **Show original** for a texture you replaced.
+
+## Settings and display scaling
+
+On first start the UI scale and window size are chosen from your monitor (about 0.9x on small laptop panels, 1x at 1080p, 1.15x at 1440p and 1.5x on 4K at 100 % Windows scaling), and the inspector, thumbnails and dialogs scale with the window. Zoom the UI with `Ctrl + +` / `Ctrl + -` / `Ctrl + 0`.
+
+Thumbnail size, the transparency toggle, sort order, UI zoom, window size and the folder last used by **Export selected** are remembered in `settings.ini`:
+
+- Windows: `%APPDATA%\TEXembed\settings.ini`
+- Other systems: `$XDG_CONFIG_HOME/texembed/settings.ini` (or `~/.config/texembed/settings.ini`)
+
+Delete the file to return to the automatic defaults.
 
 ## Replacing textures
 
@@ -123,15 +165,15 @@ By default, a replacement DDS must match the original on **all three** of these:
 | **Mipmaps**            | The mipmap count must be identical.                                                                                                       |
 | **Compression format** | The pixel format must match (for example BC1 with BC1, BC3 with BC3). Obsolete `DXT4` replacements are accepted and normalised to `DXT5`. |
 
-Mismatched files are rejected with a message in the log instead of silently corrupting the container. The three rules can be relaxed through the [Tweaks panel](#tweaks-panel) when you know what you are doing.
+Mismatched files are rejected instead of silently corrupting the container. A dialog compares the **original** and **your DDS** (size, mipmaps, compression) and highlights what differs. **Allow and replace** turns on only the Tweak that case needs and retries; for 3D textures no override is offered because their depth cannot change. The same rules can also be relaxed in advance through the [Tweaks panel](#tweaks-panel).
 
-Replacing keeps the change **in memory**. Nothing touches the original file until you save, and an **Undo** button appears as soon as there is something to undo.
+Replacing keeps the change **in memory**. Nothing touches the original file until you save. An **Undo** button appears as soon as there is something to undo, `Ctrl + Z` undoes the most recent replace, and **Revert selected** restores several textures at once.
 
 > **Tip:** Dithering and banding on gradients are usually caused by BC1/DXT1 compression. Replacing such a texture with an uncompressed `A8R8G8B8` (ARGB) DDS removes it. This needs the _Allow different compression_ option, see below.
 
 ## Batch Replace
 
-For many textures at once, open a file and click **Batch Replace...** in the **Tools** section of the Inspector.
+For many textures at once, open a file and click **Batch Replace...** in the Inspector (next to **Replace**). To limit it to some textures, select them first and use **Replace from folder...**; the other rows start unticked.
 
 1. **Replacement DDS folder**: click **Browse...** and choose the folder containing your DDS files.
 2. **Matching rule**:
@@ -216,7 +258,7 @@ cd TEXembed
 cargo build --release
 ```
 
-The executable is written to `target/release/texembed.exe`. The release profile uses fat LTO, a single codegen unit, `panic = "unwind"`, overflow checks and stripped symbols for a small, fast binary. `build.rs` embeds `icon.ico` into the executable on Windows.
+The executable is written to `target/release/texembed.exe`. The release profile uses fat LTO, a single codegen unit, `panic = "unwind"`, overflow checks and stripped symbols for a small, fast binary. `build.rs` embeds `assets/icon.ico` into the executable on Windows.
 
 **Run**
 
@@ -228,6 +270,13 @@ cargo run --release -- "path\to\file.textures"
 
 ```bash
 cargo test
+```
+
+To also run the real-file test, point it at a folder of `.textures` / `.streamtex` files (searched recursively). It checks that every file loads and that saving without edits reproduces the original bytes. Without the variable the test is skipped.
+
+```bash
+# PowerShell
+$env:TEXEMBED_SAMPLES = "D:\\samples"; cargo test
 ```
 
 **Build the installer**
@@ -264,15 +313,21 @@ TEXembed/
 │       ├── preview.rs       # DDS decoding for previews, legacy format handling
 │       ├── preview_cache.rs # thumbnail cache and background preview decoding
 │       ├── volume.rs        # 3D texture flattening / rebuilding
+│       ├── extras.rs        # sort / filter chips, multi-select, replace-conflict, viewer tools, undo stack
+│       ├── layout.rs        # screen-size dependent zoom and panel widths
+│       ├── settings.rs      # settings.ini load / save
 │       ├── widgets.rs       # custom buttons, cards, checkerboard
 │       ├── constants.rs     # colours and layout constants
 │       ├── icons.rs         # icon loading
 │       └── ipc.rs           # local single-instance forwarding
 ├── tests/
-│   └── preservation.rs      # integration tests: saves keep untouched data byte for byte
+│   ├── preservation.rs      # integration tests: saves keep untouched data byte for byte
+│   └── sample_catalogs.rs   # optional: loads and round-trips real files (TEXEMBED_SAMPLES)
 ├── hex_pattern/             # ImHex patterns for .textures and .streamtex
-├── appicon.png, icon.ico    # application icon
-├── *.png                    # left rail icons
+├── assets/
+│   ├── appicon.png          # application icon (window, README)
+│   ├── icon.ico             # executable and installer icon
+│   └── icons/               # left rail icons (open file, open folder, logs, about, tweaks)
 ├── texembed_installer.iss   # Inno Setup script
 ├── build.rs                 # Windows resource (icon) embedding
 ├── Cargo.toml

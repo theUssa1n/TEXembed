@@ -4,7 +4,11 @@ use egui::{Color32, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Vec2};
 use super::constants::{
     COLOR_ACCENT_ORANGE, COLOR_BG, COLOR_BORDER_MEDIUM, COLOR_BORDER_SUBTLE, COLOR_BTN_BLUE,
     COLOR_CARD_SURFACE, COLOR_LABEL_BLUE, COLOR_PREVIEW_BG, COLOR_PRIMARY_BORDER,
-    COLOR_PRIMARY_TRANSLUCENT, COLOR_TEXT, COLOR_TEXT_SECONDARY, THUMBNAIL_SIZE,
+    COLOR_PRIMARY_TRANSLUCENT, COLOR_TEXT, COLOR_TEXT_SECONDARY,
+};
+use super::extras::{
+    card_badge, layer_uv, visible_indices, AuxKind, AuxView, Channel, FormatFilter, SortMode,
+    ViewerOptions, CUBE_FACE_NAMES,
 };
 use super::grid_layout::{GridMetrics, GridRowKind, GroupedGridLayout};
 use super::search::SearchQuery;
@@ -836,6 +840,7 @@ fn paint_unsaved_badge(ui: &egui::Ui, rect: Rect) {
     painter.circle_filled(center, 4.5, COLOR_ACCENT_ORANGE);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_texture_card(
     ui: &mut egui::Ui,
     state: &AppState,
@@ -843,6 +848,7 @@ fn draw_texture_card(
     index: usize,
     card_size: f32,
     is_selected: bool,
+    is_multi: bool,
     is_unsaved: bool,
 ) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(card_size), Sense::hover());
@@ -856,10 +862,46 @@ fn draw_texture_card(
         return response.on_hover_cursor(CursorIcon::PointingHand);
     }
 
-    let mut response = response.on_hover_cursor(CursorIcon::PointingHand);
-    if is_unsaved {
-        response = response.on_hover_text("Modified - not saved yet");
-    }
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let response = response.on_hover_ui(|ui| {
+        let Some(dds) = state
+            .tab_by_id(tab_id)
+            .and_then(|tab| AppState::dds_by_index(tab, index))
+        else {
+            return;
+        };
+        let name = if dds.name.is_empty() {
+            format!("texture_{index}")
+        } else {
+            dds.name.clone()
+        };
+        ui.label(egui::RichText::new(name).strong());
+        ui.label(format!(
+            "{}x{} | {} | {} mip{}",
+            dds.width,
+            dds.height,
+            super::preview::format_pixel_format(dds.bytes.as_ref()),
+            dds.mipmap_count,
+            if dds.mipmap_count == 1 { "" } else { "s" }
+        ));
+        match card_badge(dds.bytes.as_ref()) {
+            Some("CUBE") => {
+                ui.label("Cubemap (6 faces)");
+            }
+            Some(_) => {
+                ui.label("Volume texture (3D)");
+            }
+            None => {}
+        }
+        if is_unsaved {
+            ui.colored_label(COLOR_ACCENT_ORANGE, "Modified - not saved yet");
+        }
+        ui.label(
+            egui::RichText::new("Ctrl+click: multi-select | Shift+click: range")
+                .color(COLOR_TEXT_SECONDARY)
+                .size(11.0),
+        );
+    });
 
     let painter = ui.painter();
     let is_hovered = response.hovered();
@@ -873,7 +915,7 @@ fn draw_texture_card(
 
     let bg = if is_hovered {
         brighten_color(COLOR_PREVIEW_BG, 1.14)
-    } else if is_selected {
+    } else if is_selected || is_multi {
         brighten_color(COLOR_PREVIEW_BG, 1.08)
     } else {
         COLOR_PREVIEW_BG
@@ -889,13 +931,21 @@ fn draw_texture_card(
         paint_checkerboard(
             ui,
             draw_rect.shrink(4.0),
-            10.0,
+            (card_size / 12.0).max(6.0),
             Color32::from_rgb(38, 38, 42),
             Color32::from_rgb(26, 26, 30),
         );
     }
     if let Some(PreviewState::Ready(texture)) = state.previews.get(&(tab_id, index)) {
         paint_texture_fitted(ui, draw_rect.shrink(4.0), texture);
+    }
+
+    if let Some(badge) = state
+        .tab_by_id(tab_id)
+        .and_then(|tab| AppState::dds_by_index(tab, index))
+        .and_then(|dds| card_badge(dds.bytes.as_ref()))
+    {
+        paint_card_badge(ui, draw_rect, badge);
     }
 
     if is_unsaved {
@@ -915,7 +965,7 @@ fn draw_texture_card(
         paint_unsaved_badge(ui, draw_rect);
     }
 
-    if is_selected {
+    if is_selected || is_multi {
         painter.rect_stroke(
             draw_rect,
             rounding,
@@ -928,11 +978,132 @@ fn draw_texture_card(
             egui::Stroke::new(1.5_f32, COLOR_PRIMARY_BORDER),
         );
     }
+    if is_multi {
+        paint_check_mark(ui, draw_rect);
+    }
 
     response
 }
 
+/// Small pill in the top-left corner ("CUBE" / "3D").
+fn paint_card_badge(ui: &egui::Ui, rect: Rect, text: &str) {
+    let painter = ui.painter();
+    let galley = painter.layout_no_wrap(
+        text.to_string(),
+        FontId::new(10.0, FontFamily::Proportional),
+        COLOR_ACCENT_ORANGE,
+    );
+    let pos = rect.left_top() + Vec2::new(8.0, 7.0);
+    let pill = Rect::from_min_size(pos, galley.size()).expand2(Vec2::new(4.0, 2.0));
+    painter.rect_filled(
+        pill,
+        egui::Rounding::same(3.0),
+        Color32::from_black_alpha(170),
+    );
+    painter.galley(pos, galley, COLOR_ACCENT_ORANGE);
+}
+
+/// Round check mark in the bottom-left corner of a multi-selected card.
+fn paint_check_mark(ui: &egui::Ui, rect: Rect) {
+    let painter = ui.painter();
+    let c = Pos2::new(rect.left() + 14.0, rect.bottom() - 14.0);
+    painter.circle_filled(c, 8.0, COLOR_BTN_BLUE);
+    painter.add(egui::Shape::line(
+        vec![
+            c + Vec2::new(-3.5, 0.5),
+            c + Vec2::new(-1.0, 3.0),
+            c + Vec2::new(4.0, -3.0),
+        ],
+        egui::Stroke::new(2.0_f32, Color32::WHITE),
+    ));
+}
+
 #[allow(clippy::too_many_lines, clippy::float_cmp)]
+/// What the Full Preview toolbar needs to know about the selected texture.
+struct ViewerInfo {
+    width: u32,
+    height: u32,
+    mip_levels: usize,
+    depth: u32,
+    is_cube: bool,
+    has_original: bool,
+}
+
+fn draw_viewer_toolbar(state: &mut AppState, ui: &mut egui::Ui, info: &ViewerInfo) {
+    ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+    ui.horizontal_wrapped(|ui| {
+        // Channel isolation.
+        ui.label(
+            egui::RichText::new("Channel")
+                .color(COLOR_TEXT_SECONDARY)
+                .size(12.0),
+        );
+        for channel in Channel::ALL {
+            if chip(ui, channel.label(), state.x.viewer.channel == channel).clicked() {
+                state.x.viewer.channel = channel;
+            }
+        }
+        ui.add_space(6.0);
+
+        // Mip level.
+        if info.mip_levels > 1 {
+            let level = state.x.viewer.mip.min(info.mip_levels - 1);
+            let dims = |l: usize| ((info.width >> l).max(1), (info.height >> l).max(1));
+            let (w, h) = dims(level);
+            egui::ComboBox::from_id_salt("viewer_mip")
+                .selected_text(format!("Mip {level} ({w}x{h})"))
+                .show_ui(ui, |ui| {
+                    for l in 0..info.mip_levels {
+                        let (w, h) = dims(l);
+                        ui.selectable_value(
+                            &mut state.x.viewer.mip,
+                            l,
+                            format!("Mip {l} ({w}x{h})"),
+                        );
+                    }
+                });
+        }
+
+        // Slice (3D) or face (cubemap).
+        if info.is_cube {
+            if chip(ui, "All faces", state.x.viewer.layer.is_none()).clicked() {
+                state.x.viewer.layer = None;
+            }
+            for (face, name) in CUBE_FACE_NAMES.iter().enumerate() {
+                if chip(ui, name, state.x.viewer.layer == Some(face)).clicked() {
+                    state.x.viewer.layer = Some(face);
+                }
+            }
+        } else if info.depth > 1 {
+            let single = state.x.viewer.layer.is_some();
+            if chip(ui, "Single slice", single).clicked() {
+                state.x.viewer.layer = if single { None } else { Some(0) };
+            }
+            if let Some(layer) = state.x.viewer.layer.as_mut() {
+                let mut shown = *layer + 1;
+                ui.spacing_mut().slider_width = 140.0;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut shown, 1..=info.depth as usize)
+                            .text(format!("of {}", info.depth)),
+                    )
+                    .changed()
+                {
+                    *layer = shown - 1;
+                }
+            }
+        }
+
+        if info.has_original {
+            ui.add_space(6.0);
+            let original = state.x.compare_original;
+            if chip(ui, "Show original", original).clicked() {
+                state.x.compare_original = !original;
+            }
+        }
+    });
+}
+
 fn draw_full_preview(state: &mut AppState, ctx: &egui::Context, ui: &mut egui::Ui) {
     let Some(tab) = state.active_tab() else {
         return;
@@ -944,13 +1115,46 @@ fn draw_full_preview(state: &mut AppState, ctx: &egui::Context, ui: &mut egui::U
         }
         return;
     };
-
     let mut show_full_preview = tab.show_full_preview;
     let mut full_preview_zoom = tab.full_preview_zoom;
     let mut full_preview_pan = tab.full_preview_pan;
+    let Some(dds) = AppState::dds_by_index(tab, index) else {
+        if let Some(tab) = state.active_tab_mut() {
+            tab.show_full_preview = false;
+        }
+        return;
+    };
+    let current_bytes = dds.bytes.clone();
+    let backup_bytes = tab.replace_backups.get(&index).map(|b| b.bytes.clone());
+    let info = ViewerInfo {
+        width: dds.width,
+        height: dds.height,
+        mip_levels: super::preview::readable_mip_levels(current_bytes.as_ref()),
+        depth: super::volume::volume_depth(current_bytes.as_ref()),
+        is_cube: super::extras::is_cubemap(current_bytes.as_ref()),
+        has_original: backup_bytes.is_some(),
+    };
+
+    // New texture selected: start from the plain view again.
+    if state.x.viewer_for != Some((tab_id, index)) {
+        state.x.viewer = ViewerOptions::default();
+        state.x.compare_original = false;
+        state.x.viewer_for = Some((tab_id, index));
+    }
+    if backup_bytes.is_none() {
+        state.x.compare_original = false;
+    }
+    state.x.viewer.mip = state.x.viewer.mip.min(info.mip_levels.saturating_sub(1));
+    if let Some(layer) = state.x.viewer.layer {
+        let limit = if info.is_cube { 6 } else { info.depth as usize };
+        if limit == 0 || layer >= limit {
+            state.x.viewer.layer = None;
+        }
+    }
 
     state.enqueue_full_preview_load(tab_id, index);
 
+    let mut one_to_one = false;
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new("Full Preview")
@@ -966,6 +1170,9 @@ fn draw_full_preview(state: &mut AppState, ctx: &egui::Context, ui: &mut egui::U
                 full_preview_zoom = 1.0;
                 full_preview_pan = Vec2::ZERO;
             }
+            if ghost_button(ui, "1:1", Vec2::new(46.0, 28.0)).clicked() {
+                one_to_one = true;
+            }
             if ghost_button(ui, "−", Vec2::new(34.0, 28.0)).clicked() {
                 full_preview_zoom = (full_preview_zoom / 1.15).clamp(0.1, 20.0);
             }
@@ -974,7 +1181,60 @@ fn draw_full_preview(state: &mut AppState, ctx: &egui::Context, ui: &mut egui::U
             }
         });
     });
-    ui.add_space(12.0);
+    ui.add_space(6.0);
+    let viewer_before = (state.x.viewer, state.x.compare_original);
+    draw_viewer_toolbar(state, ui, &info);
+    if viewer_before != (state.x.viewer, state.x.compare_original) {
+        // A different mip or slice changes the image size: refit.
+        if viewer_before.0.mip != state.x.viewer.mip
+            || viewer_before.0.layer != state.x.viewer.layer
+        {
+            full_preview_zoom = 1.0;
+            full_preview_pan = Vec2::ZERO;
+        }
+    }
+    ui.add_space(6.0);
+
+    // Pick the texture to show: the regular full preview, or a decoded variant
+    // (other mip / channel / the pre-replace original).
+    let opts = state.x.viewer;
+    let showing_original = state.x.compare_original && backup_bytes.is_some();
+    let variant = showing_original || opts.mip > 0 || opts.channel != Channel::Rgba;
+    let view = if variant {
+        let source = if showing_original {
+            backup_bytes
+                .clone()
+                .unwrap_or_else(|| current_bytes.clone())
+        } else {
+            current_bytes.clone()
+        };
+        state.x.aux.get_state(
+            ctx,
+            &source,
+            AuxKind::Level {
+                level: opts.mip,
+                channel: opts.channel,
+            },
+        )
+    } else {
+        match state.previews.get_full(&(tab_id, index)) {
+            Some(PreviewState::Ready(texture)) => AuxView::Ready(texture.clone()),
+            Some(_) => AuxView::Failed,
+            None => AuxView::Loading,
+        }
+    };
+    let uv = opts
+        .layer
+        .and_then(|layer| layer_uv(info.is_cube, info.depth, layer))
+        .unwrap_or_else(|| Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)));
+    // Size of what is actually shown (the whole texture or one slice / face).
+    let shown_size = match &view {
+        AuxView::Ready(texture) => {
+            let size = texture.size_vec2();
+            Vec2::new(size.x * uv.width(), size.y * uv.height())
+        }
+        _ => Vec2::ZERO,
+    };
 
     let avail = ui.available_size();
     let (rect, response) = ui.allocate_exact_size(avail, Sense::drag());
@@ -998,112 +1258,72 @@ fn draw_full_preview(state: &mut AppState, ctx: &egui::Context, ui: &mut egui::U
         );
     }
 
+    let base_scale = if shown_size.x > 0.0 && shown_size.y > 0.0 {
+        (content_rect.width() / shown_size.x).min(content_rect.height() / shown_size.y)
+    } else {
+        0.0
+    };
+    if one_to_one && base_scale > 0.0 {
+        // One texture pixel per screen pixel.
+        full_preview_zoom = ((1.0 / ctx.pixels_per_point()) / base_scale).clamp(0.1, 20.0);
+        full_preview_pan = Vec2::ZERO;
+    }
+
     if response.dragged() {
         let delta = ctx.input(|i| i.pointer.delta());
         full_preview_pan += delta;
         ctx.request_repaint();
     }
 
-    if response.hovered() {
-        let zoom_delta = ctx.input(egui::InputState::zoom_delta);
-        if zoom_delta != 1.0 {
-            if let Some(mouse_pos) = ctx.input(|i| i.pointer.hover_pos()) {
-                let content_center = content_rect.center();
-                let z_old = full_preview_zoom;
-                let z_new = (z_old * zoom_delta).clamp(0.1, 20.0);
-
-                if z_old != 0.0 && (content_rect.width() > 0.0 && content_rect.height() > 0.0) {
-                    if let Some(PreviewState::Ready(texture)) =
-                        state.previews.get_full(&(tab_id, index))
-                    {
-                        let tex_size = texture.size_vec2();
-                        if tex_size.x > 0.0 && tex_size.y > 0.0 {
-                            let base_scale = (content_rect.width() / tex_size.x)
-                                .min(content_rect.height() / tex_size.y);
-                            if base_scale > 0.0 {
-                                let screen_point = mouse_pos;
-                                let pan_old = full_preview_pan;
-                                let tex_rel = (screen_point - content_center - pan_old)
-                                    / (base_scale * z_old);
-                                let pan_new =
-                                    screen_point - content_center - tex_rel * base_scale * z_new;
-                                full_preview_zoom = z_new;
-                                full_preview_pan = pan_new;
-                            } else {
-                                full_preview_zoom = z_new;
-                            }
-                        } else {
-                            full_preview_zoom = z_new;
-                        }
-                    } else {
-                        full_preview_zoom = z_new;
-                    }
-
-                    ctx.request_repaint();
-                } else {
-                    full_preview_zoom = z_new;
-                    ctx.request_repaint();
-                }
-            }
+    // Zoom keeping the point under the cursor fixed.
+    let zoom_at = |zoom: &mut f32, pan: &mut Vec2, mouse: Pos2, z_new: f32| {
+        if base_scale > 0.0 {
+            let z_old = *zoom;
+            let tex_rel = (mouse - content_rect.center() - *pan) / (base_scale * z_old);
+            *pan = mouse - content_rect.center() - tex_rel * base_scale * z_new;
         }
-
-        let wheel = ctx.input(|i| i.smooth_scroll_delta.y);
-        if wheel != 0.0 {
-            if let Some(mouse_pos) = ctx.input(|i| i.pointer.hover_pos()) {
-                let content_center = content_rect.center();
-                let z_old = full_preview_zoom;
+        *zoom = z_new;
+    };
+    if response.hovered() {
+        if let Some(mouse_pos) = ctx.input(|i| i.pointer.hover_pos()) {
+            let zoom_delta = ctx.input(egui::InputState::zoom_delta);
+            if zoom_delta != 1.0 {
+                let z_new = (full_preview_zoom * zoom_delta).clamp(0.1, 20.0);
+                zoom_at(
+                    &mut full_preview_zoom,
+                    &mut full_preview_pan,
+                    mouse_pos,
+                    z_new,
+                );
+                ctx.request_repaint();
+            }
+            let wheel = ctx.input(|i| i.smooth_scroll_delta.y);
+            if wheel != 0.0 {
                 let factor = (1.0 + (wheel / 400.0)).max(0.1);
-                let z_new = (z_old * factor).clamp(0.1, 20.0);
-
-                if z_old != 0.0 {
-                    if let Some(PreviewState::Ready(texture)) =
-                        state.previews.get_full(&(tab_id, index))
-                    {
-                        let tex_size = texture.size_vec2();
-                        if tex_size.x > 0.0 && tex_size.y > 0.0 {
-                            let base_scale = (content_rect.width() / tex_size.x)
-                                .min(content_rect.height() / tex_size.y);
-                            if base_scale > 0.0 {
-                                let screen_point = mouse_pos;
-                                let pan_old = full_preview_pan;
-                                let tex_rel = (screen_point - content_center - pan_old)
-                                    / (base_scale * z_old);
-                                let pan_new =
-                                    screen_point - content_center - tex_rel * base_scale * z_new;
-                                full_preview_zoom = z_new;
-                                full_preview_pan = pan_new;
-                            } else {
-                                full_preview_zoom = z_new;
-                            }
-                        } else {
-                            full_preview_zoom = z_new;
-                        }
-                    } else {
-                        full_preview_zoom = z_new;
-                    }
-
-                    ctx.input_mut(|i| {
-                        i.smooth_scroll_delta.y = 0.0;
-                        i.raw_scroll_delta.y = 0.0;
-                    });
-                    ctx.request_repaint();
-                }
+                let z_new = (full_preview_zoom * factor).clamp(0.1, 20.0);
+                zoom_at(
+                    &mut full_preview_zoom,
+                    &mut full_preview_pan,
+                    mouse_pos,
+                    z_new,
+                );
+                ctx.input_mut(|i| {
+                    i.smooth_scroll_delta.y = 0.0;
+                    i.raw_scroll_delta.y = 0.0;
+                });
+                ctx.request_repaint();
             }
         }
     }
 
-    let preview_state = state.previews.get_full(&(tab_id, index));
-    match preview_state {
-        Some(PreviewState::Ready(texture)) => {
-            let tex_size = texture.size_vec2();
-            if tex_size.x > 0.0
-                && tex_size.y > 0.0
+    match view {
+        AuxView::Ready(texture) => {
+            if shown_size.x > 0.0
+                && shown_size.y > 0.0
                 && content_rect.width() > 0.0
                 && content_rect.height() > 0.0
             {
-                let base_scale =
-                    (content_rect.width() / tex_size.x).min(content_rect.height() / tex_size.y);
-                let draw_size = tex_size * (base_scale * full_preview_zoom);
+                let draw_size = shown_size * (base_scale * full_preview_zoom);
                 let max_pan_x = ((draw_size.x - content_rect.width()) * 0.5).max(0.0);
                 let max_pan_y = ((draw_size.y - content_rect.height()) * 0.5).max(0.0);
                 full_preview_pan.x = full_preview_pan.x.clamp(-max_pan_x, max_pan_x);
@@ -1111,24 +1331,26 @@ fn draw_full_preview(state: &mut AppState, ctx: &egui::Context, ui: &mut egui::U
                 let draw_rect =
                     Rect::from_center_size(content_rect.center() + full_preview_pan, draw_size);
                 let painter = ui.painter().with_clip_rect(content_rect);
-                painter.image(
-                    texture.id(),
-                    draw_rect,
-                    Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
+                painter.image(texture.id(), draw_rect, uv, Color32::WHITE);
+                if showing_original {
+                    painter.text(
+                        content_rect.left_top() + Vec2::new(10.0, 8.0),
+                        egui::Align2::LEFT_TOP,
+                        "ORIGINAL",
+                        FontId::new(13.0, FontFamily::Proportional),
+                        COLOR_ACCENT_ORANGE,
+                    );
+                }
             }
         }
-        preview => {
-            let message = if preview.is_none() {
-                "Loading preview..."
-            } else {
-                "Preview\nnot\navailable"
-            };
+        // While the image decodes the canvas simply stays empty; a flashing
+        // "Loading preview..." label only added noise.
+        AuxView::Loading => {}
+        AuxView::Failed => {
             ui.painter().text(
                 content_rect.center(),
                 egui::Align2::CENTER_CENTER,
-                message,
+                "Preview\nnot\navailable",
                 FontId::new(26.0, FontFamily::Proportional),
                 Color32::WHITE,
             );
@@ -1148,7 +1370,7 @@ fn draw_full_preview(state: &mut AppState, ctx: &egui::Context, ui: &mut egui::U
 #[derive(Default)]
 struct GridActions {
     enqueue: Vec<usize>,
-    clicked: Option<usize>,
+    clicked: Option<(usize, egui::Modifiers)>,
     toggle_files: Vec<usize>,
 }
 
@@ -1159,6 +1381,7 @@ fn draw_grid_cards(
     indices: impl IntoIterator<Item = usize>,
     actions: &mut GridActions,
 ) {
+    let card_size = state.x.card_size.max(80.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
         for index in indices {
@@ -1167,15 +1390,16 @@ fn draw_grid_cards(
                 state,
                 tab.id,
                 index,
-                THUMBNAIL_SIZE,
+                card_size,
                 tab.selected_index == Some(index),
+                state.is_in_selection(index),
                 AppState::is_index_unsaved(tab, index),
             );
             if ui.clip_rect().intersects(response.rect) {
                 actions.enqueue.push(index);
             }
             if response.clicked() {
-                actions.clicked = Some(index);
+                actions.clicked = Some((index, ui.input(|i| i.modifiers)));
             }
         }
     });
@@ -1236,10 +1460,11 @@ fn draw_grouped_grid(
         .show_viewport(ui, |ui, viewport| {
             let spacing = 5.0;
             let width = ui.available_width();
-            let columns = ((width + spacing) / (THUMBNAIL_SIZE + spacing)).floor() as usize;
+            let card_size = state.x.card_size.max(80.0);
+            let columns = ((width + spacing) / (card_size + spacing)).floor() as usize;
             let metrics = GridMetrics {
                 columns,
-                card_height: THUMBNAIL_SIZE,
+                card_height: card_size,
                 row_gap: spacing,
                 header_height: ui.spacing().interact_size.y.max(22.0) + 6.0,
                 section_gap: spacing,
@@ -1320,6 +1545,258 @@ fn draw_grouped_grid(
         });
 }
 
+/// Rounded filter chip. Returns the click response.
+pub(super) fn chip(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
+    let text_color = if active {
+        Color32::WHITE
+    } else {
+        COLOR_TEXT_SECONDARY
+    };
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::new(12.0, FontFamily::Proportional),
+        text_color,
+    );
+    let size = galley.size() + Vec2::new(18.0, 10.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let fill = if active {
+        COLOR_BTN_BLUE.gamma_multiply(0.75)
+    } else if response.hovered() {
+        brighten_color(COLOR_CARD_SURFACE, 1.5)
+    } else {
+        COLOR_CARD_SURFACE
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::Rounding::same(11.0), fill);
+    painter.rect_stroke(
+        rect,
+        egui::Rounding::same(11.0),
+        egui::Stroke::new(
+            1.0_f32,
+            if active {
+                COLOR_BTN_BLUE
+            } else {
+                COLOR_BORDER_MEDIUM
+            },
+        ),
+    );
+    painter.galley(rect.center() - galley.size() * 0.5, galley, text_color);
+    response
+}
+
+fn small_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(egui::RichText::new(text).size(12.0).color(COLOR_TEXT))
+            .min_size(Vec2::new(0.0, 22.0))
+            .rounding(egui::Rounding::same(4.0)),
+    )
+    .on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Row above the grid: counts, sort, filter chips and card size. It wraps onto
+/// several lines on narrow windows instead of overflowing. Returns `true` when
+/// sort or filter changed (so the caller refreshes its list).
+fn draw_toolbar(state: &mut AppState, ui: &mut egui::Ui, shown: usize, total: usize) -> bool {
+    let before = (state.x.sort, state.x.filter);
+    let selected = state.selected_indices().len();
+    let multi = state.has_multi_selection();
+    ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+
+    let mut count_text = if shown == total {
+        format!("{total} textures")
+    } else {
+        format!("{shown} of {total}")
+    };
+    if multi {
+        count_text.push_str(&format!(" | {selected} selected"));
+    }
+
+    // egui's wrapping row does not wrap combo boxes or sliders: they overflow
+    // and widen the whole panel (the grid then ran under the inspector). So
+    // the controls are packed into rows by hand, from their approximate widths.
+    let count_width = count_text.chars().count() as f32 * 7.5 + 8.0 + 150.0;
+    let groups = [count_width, 200.0, 240.0, 150.0];
+    let available = ui.available_width();
+    let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
+    let mut used = 0.0;
+    for (group, width) in groups.iter().enumerate() {
+        if used > 0.0 && used + width > available {
+            rows.push(Vec::new());
+            used = 0.0;
+        }
+        if let Some(row) = rows.last_mut() {
+            row.push(group);
+        }
+        used += width + 8.0;
+    }
+
+    for row in rows {
+        ui.horizontal(|ui| {
+            for group in row {
+                match group {
+                    0 => {
+                        ui.label(
+                            egui::RichText::new(&count_text)
+                                .color(COLOR_TEXT)
+                                .size(13.0),
+                        );
+                        egui::ComboBox::from_id_salt("grid_sort")
+                            .selected_text(format!("Sort: {}", state.x.sort.label()))
+                            .width(150.0)
+                            .show_ui(ui, |ui| {
+                                for mode in SortMode::ALL {
+                                    ui.selectable_value(&mut state.x.sort, mode, mode.label());
+                                }
+                            });
+                    }
+                    1 => {
+                        let filter = &mut state.x.filter;
+                        if chip(ui, "Modified", filter.modified).clicked() {
+                            filter.modified = !filter.modified;
+                        }
+                        if chip(ui, "Cubemap", filter.cube).clicked() {
+                            filter.cube = !filter.cube;
+                        }
+                        if chip(ui, "3D", filter.volume).clicked() {
+                            filter.volume = !filter.volume;
+                        }
+                    }
+                    2 => {
+                        let filter = &mut state.x.filter;
+                        egui::ComboBox::from_id_salt("grid_format")
+                            .selected_text(filter.format.label())
+                            .width(150.0)
+                            .show_ui(ui, |ui| {
+                                for format in FormatFilter::ALL {
+                                    ui.selectable_value(&mut filter.format, format, format.label());
+                                }
+                            });
+                        if filter.is_active() && small_button(ui, "Clear filters", true).clicked() {
+                            filter.clear();
+                        }
+                    }
+                    _ => {
+                        // Right-aligned when there is room on this row.
+                        let remaining = ui.available_width();
+                        if remaining > 150.0 + 8.0 {
+                            ui.add_space(remaining - 150.0);
+                        }
+                        ui.spacing_mut().slider_width = 110.0;
+                        ui.add(
+                            egui::Slider::new(&mut state.x.card_size, 80.0..=260.0)
+                                .show_value(false)
+                                .text(
+                                    egui::RichText::new("Size")
+                                        .color(COLOR_TEXT_SECONDARY)
+                                        .size(12.0),
+                                ),
+                        )
+                        .on_hover_text("Thumbnail size");
+                    }
+                }
+            }
+        });
+    }
+
+    if multi {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new(format!("{selected} selected"))
+                    .color(COLOR_LABEL_BLUE)
+                    .size(12.0),
+            );
+            if small_button(ui, "Export selected...", true).clicked() {
+                state.export_selected_to_folder();
+            }
+            if small_button(ui, "Replace from folder...", state.can_batch_replace()).clicked() {
+                state.open_batch_replace_for_selection();
+            }
+            let has_changes = state.active_tab().is_some_and(|tab| {
+                state
+                    .selected_indices()
+                    .iter()
+                    .any(|index| tab.replace_backups.contains_key(index))
+            });
+            if small_button(ui, "Revert selected", has_changes).clicked() {
+                state.revert_selected();
+            }
+            if small_button(ui, "Deselect", true).clicked() {
+                state.clear_selection();
+            }
+        });
+    }
+    ui.add_space(4.0);
+    before != (state.x.sort, state.x.filter)
+}
+
+/// Keyboard: arrows move the selection (Shift extends it), Ctrl+A selects the
+/// shown textures, Enter opens Full Preview, Esc clears a multi-selection.
+fn handle_grid_keys(state: &mut AppState, ctx: &egui::Context, order: &[usize], columns: usize) {
+    if ctx.wants_keyboard_input() || order.is_empty() {
+        return;
+    }
+    let (select_all, esc, enter, dx, dy, shift) = ctx.input_mut(|i| {
+        let shift = i.modifiers.shift;
+        let select_all = i.consume_key(egui::Modifiers::COMMAND, egui::Key::A);
+        let esc = !state.search_open && i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+        let enter = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+        let mut dx = 0isize;
+        let mut dy = 0isize;
+        for (mods, key, ddx, ddy) in [
+            (egui::Modifiers::NONE, egui::Key::ArrowLeft, -1, 0),
+            (egui::Modifiers::NONE, egui::Key::ArrowRight, 1, 0),
+            (egui::Modifiers::NONE, egui::Key::ArrowUp, 0, -1),
+            (egui::Modifiers::NONE, egui::Key::ArrowDown, 0, 1),
+            (egui::Modifiers::SHIFT, egui::Key::ArrowLeft, -1, 0),
+            (egui::Modifiers::SHIFT, egui::Key::ArrowRight, 1, 0),
+            (egui::Modifiers::SHIFT, egui::Key::ArrowUp, 0, -1),
+            (egui::Modifiers::SHIFT, egui::Key::ArrowDown, 0, 1),
+        ] {
+            if i.consume_key(mods, key) {
+                dx += ddx;
+                dy += ddy;
+            }
+        }
+        (select_all, esc, enter, dx, dy, shift)
+    });
+
+    if select_all {
+        state.select_all(order);
+    }
+    if esc && state.has_multi_selection() {
+        state.clear_selection();
+    }
+    if enter {
+        if let Some(tab) = state.active_tab_mut() {
+            if tab.selected_index.is_some() {
+                tab.show_full_preview = true;
+                tab.full_preview_zoom = 1.0;
+                tab.full_preview_pan = Vec2::ZERO;
+            }
+        }
+    }
+    if dx != 0 || dy != 0 {
+        let current = state
+            .active_tab()
+            .and_then(|tab| tab.selected_index)
+            .and_then(|selected| order.iter().position(|&i| i == selected));
+        let columns = columns.max(1) as isize;
+        let target = match current {
+            Some(pos) => (pos as isize + dx + dy * columns).clamp(0, order.len() as isize - 1),
+            None => 0,
+        } as usize;
+        let mods = if shift {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        };
+        state.click_card(order[target], mods, order);
+        state.x.scroll_to = Some(order[target]);
+    }
+}
+
 fn draw_grid(state: &mut AppState, ctx: &egui::Context, ui: &mut egui::Ui) {
     let panel_rect = ui.max_rect();
     let Some(tab) = state.active_tab() else {
@@ -1336,65 +1813,103 @@ fn draw_grid(state: &mut AppState, ctx: &egui::Context, ui: &mut egui::Ui) {
     };
 
     let tab_id = tab.id;
-    let mut actions = GridActions::default();
-    let total = tab
+    let grouped = tab
         .folder_gallery
         .as_ref()
-        .map_or(tab.file.dds_list.len(), |gallery| gallery.index_map.len());
+        .is_some_and(|gallery| gallery.include_multi_texture);
+    let total = AppState::total_textures_in_tab(tab);
     let query = if state.search_open {
         SearchQuery::parse(&state.search_query)
     } else {
         None
     };
-    let filter: Option<Vec<usize>> = query
-        .as_ref()
-        .map(|query| super::search::matching_indices(tab, query));
-    let match_count = filter.as_ref().map_or(total, Vec::len);
+    let compute = |state: &AppState| -> Option<Vec<usize>> {
+        let tab = state.active_tab()?;
+        let found = query
+            .as_ref()
+            .map(|query| super::search::matching_indices(tab, query));
+        visible_indices(
+            tab,
+            found.as_deref(),
+            &state.x.filter,
+            state.x.sort,
+            !grouped,
+        )
+    };
+    let mut view: Option<Vec<usize>> = compute(state);
+    if draw_toolbar(state, ui, view.as_ref().map_or(total, Vec::len), total) {
+        view = compute(state);
+    }
+    let Some(tab) = state.active_tab() else {
+        return;
+    };
+    let shown = view.as_ref().map_or(total, Vec::len);
+    let spacing = 5.0;
+    let card_size = state.x.card_size.max(80.0);
+    let columns =
+        (((ui.available_width() + spacing) / (card_size + spacing)).floor() as usize).max(1);
+
+    let mut actions = GridActions::default();
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        if filter.as_ref().is_some_and(Vec::is_empty) {
+        if shown == 0 {
             ui.centered_and_justified(|ui| {
+                let message = if query.is_some() {
+                    format!("No textures match \"{}\"", state.search_query.trim())
+                } else if state.x.filter.is_active() {
+                    "No textures match the active filters".to_string()
+                } else {
+                    "This file has no textures".to_string()
+                };
                 ui.label(
-                    egui::RichText::new(format!(
-                        "No textures match \"{}\"",
-                        state.search_query.trim()
-                    ))
-                    .color(COLOR_TEXT_SECONDARY)
-                    .size(16.0),
+                    egui::RichText::new(message)
+                        .color(COLOR_TEXT_SECONDARY)
+                        .size(16.0),
                 );
             });
             return;
         }
-        if let Some(gallery) = tab
-            .folder_gallery
-            .as_ref()
-            .filter(|gallery| gallery.include_multi_texture)
-        {
-            draw_grouped_grid(ui, state, tab, gallery, filter.as_deref(), &mut actions);
+        if let Some(gallery) = tab.folder_gallery.as_ref().filter(|_| grouped) {
+            draw_grouped_grid(ui, state, tab, gallery, view.as_deref(), &mut actions);
             return;
         }
 
-        let shown = filter.as_ref().map_or(total, Vec::len);
-        let spacing = 5.0;
-        let columns = (((ui.available_width() + spacing) / (THUMBNAIL_SIZE + spacing)).floor()
-            as usize)
-            .max(1);
         let row_count = shown.div_ceil(columns);
-        egui::ScrollArea::vertical()
-            .id_salt(("textures_scroll", tab_id))
-            .show_rows(ui, THUMBNAIL_SIZE + spacing, row_count, |ui, rows| {
-                for row in rows {
-                    let start = row * columns;
-                    let end = start.saturating_add(columns).min(shown);
-                    let cards: Vec<usize> = match &filter {
-                        Some(found) => found[start..end].to_vec(),
-                        None => (start..end).collect(),
-                    };
-                    draw_grid_cards(ui, state, tab, cards, &mut actions);
-                    ui.add_space(spacing);
+        let stride = card_size + spacing;
+        let mut area = egui::ScrollArea::vertical().id_salt(("textures_scroll", tab_id));
+        // Keyboard navigation: bring the newly selected row into view.
+        if let Some(target) = state.x.scroll_to {
+            let position = match &view {
+                Some(list) => list.iter().position(|&i| i == target),
+                None => Some(target),
+            };
+            if let Some(position) = position {
+                let row = position / columns;
+                let (first, last) = state.x.visible_rows.get();
+                if row < first {
+                    area = area.vertical_scroll_offset(row as f32 * stride);
+                } else if row >= last.saturating_sub(1) {
+                    let viewport = ui.available_height();
+                    area = area
+                        .vertical_scroll_offset(((row + 1) as f32 * stride - viewport).max(0.0));
                 }
-            });
+            }
+        }
+        area.show_rows(ui, stride, row_count, |ui, rows| {
+            state.x.visible_rows.set((rows.start, rows.end));
+            for row in rows {
+                let start = row * columns;
+                let end = start.saturating_add(columns).min(shown);
+                let cards: Vec<usize> = match &view {
+                    Some(list) => list[start..end].to_vec(),
+                    None => (start..end).collect(),
+                };
+                draw_grid_cards(ui, state, tab, cards, &mut actions);
+                ui.add_space(spacing);
+            }
+        });
     });
+    state.x.scroll_to = None;
 
     if let Some(t) = state.active_tab_mut() {
         if let Some(gallery) = t.folder_gallery.as_mut() {
@@ -1406,14 +1921,52 @@ fn draw_grid(state: &mut AppState, ctx: &egui::Context, ui: &mut egui::Ui) {
         }
     }
 
-    if let Some(index) = actions.clicked {
-        if let Some(t) = state.active_tab_mut() {
-            t.selected_index = Some(index);
-        }
+    let order = || -> Vec<usize> { view.clone().unwrap_or_else(|| (0..total).collect()) };
+    if let Some((index, modifiers)) = actions.clicked {
+        state.click_card(index, modifiers, &order());
     }
+    handle_grid_keys(state, ctx, &order(), columns);
     set_thumbnail_demand(state, &actions.enqueue);
     for index in actions.enqueue {
         state.enqueue_preview_load(tab_id, index);
     }
-    super::search::draw_bar(state, ctx, panel_rect, match_count, total);
+    super::search::draw_bar(state, ctx, panel_rect, shown, total);
+}
+
+#[cfg(test)]
+mod toolbar_tests {
+    use super::*;
+
+    /// Regression: the toolbar used to push its size slider past the panel edge,
+    /// which widened the whole panel, so the card grid ran under the inspector
+    /// and could not scroll.
+    #[test]
+    fn toolbar_never_widens_the_panel() {
+        for width in [520.0_f32, 700.0, 1000.0, 1400.0, 3000.0] {
+            let ctx = egui::Context::default();
+            let mut state = AppState::default();
+            state.x.card_size = 120.0;
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.0))),
+                    ..Default::default()
+                };
+                seen.clear();
+                let _ = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let panel_right = ui.max_rect().right();
+                        draw_toolbar(&mut state, ui, 56, 56);
+                        seen.push((ui.min_rect().right(), panel_right, ui.available_width()));
+                    });
+                });
+            }
+            let (used_right, panel_right, available) = seen[0];
+            assert!(
+                used_right <= panel_right + 0.5,
+                "width {width}: toolbar reached {used_right}, panel ends at {panel_right}"
+            );
+            assert!(available <= width, "width {width}: available {available}");
+        }
+    }
 }

@@ -26,10 +26,16 @@ pub(super) fn property_box(ui: &mut egui::Ui, label: &str, value: &str) {
         let inner = rect.shrink2(Vec2::new(8.0, 4.0));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // A value longer than the box is cut with "..." (full text on
+                // hover) instead of overflowing; an overflowing child would
+                // widen the whole column and push every widget below it past
+                // the panel edge.
                 ui.add(
                     egui::Label::new(egui::RichText::new(value).color(COLOR_TEXT).size(13.0))
+                        .truncate()
                         .selectable(true),
-                );
+                )
+                .on_hover_text(value);
             });
         });
     });

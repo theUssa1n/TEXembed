@@ -17,7 +17,7 @@ pub(super) fn load_png_icon(
 }
 
 pub fn load_icon() -> Option<egui::IconData> {
-    let icon_bytes = include_bytes!("../../appicon.png");
+    let icon_bytes = include_bytes!("../../assets/appicon.png");
     let image = image::load_from_memory_with_format(icon_bytes, image::ImageFormat::Png).ok()?;
     let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();

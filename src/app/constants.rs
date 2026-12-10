@@ -1,8 +1,5 @@
 use egui::Color32;
 
-pub const THUMBNAIL_SIZE: f32 = 120.0;
-pub const INSPECTOR_WIDTH: f32 = 225.0;
-pub const INSPECTOR_CONTENT_WIDTH: f32 = 195.0;
 pub const LEFT_PANEL_WIDTH: f32 = 56.0;
 
 pub const MAIN_WINDOW_WIDTH: f32 = 1185.0;

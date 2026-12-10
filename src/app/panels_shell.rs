@@ -44,8 +44,18 @@ pub(super) fn draw(state: &mut AppState, ctx: &egui::Context) {
     let mut do_close_tab = false;
     let mut do_save = false;
     let mut do_next_tab = false;
+    let mut do_undo = false;
+    let typing = ctx.wants_keyboard_input();
 
     ctx.input_mut(|i| {
+        if !typing
+            && i.consume_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::Z,
+            ))
+        {
+            do_undo = true;
+        }
         if i.consume_shortcut(&egui::KeyboardShortcut::new(
             egui::Modifiers::COMMAND,
             egui::Key::W,
@@ -83,6 +93,9 @@ pub(super) fn draw(state: &mut AppState, ctx: &egui::Context) {
         super::search::handle_shortcut(state, ctx);
     }
 
+    if do_undo {
+        state.undo_last_replace();
+    }
     if do_close_tab {
         if let Some(tab_id) = state.active_tab_id {
             state.close_tab(tab_id);
@@ -105,6 +118,7 @@ pub(super) fn draw(state: &mut AppState, ctx: &egui::Context) {
     draw_close_dialog(state, ctx);
     draw_exit_dialog(state, ctx);
     draw_error_dialog(state, ctx);
+    draw_replace_conflict_dialog(state, ctx);
     draw_open_folder_options(state, ctx);
     draw_multi_open_dialog(state, ctx);
     draw_batch_replace_dialog(state, ctx);
@@ -217,6 +231,136 @@ fn draw_exit_dialog(state: &mut AppState, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     } else if cancel || !open {
         state.show_exit_dialog = false;
+    }
+}
+
+/// Explains a rejected replacement side by side (original vs the chosen DDS)
+/// and offers to allow it, instead of burying the reason in the log.
+fn draw_replace_conflict_dialog(state: &mut AppState, ctx: &egui::Context) {
+    let Some(conflict) = state.x.conflict.clone() else {
+        return;
+    };
+    let mut open = true;
+    let mut accept = false;
+    let mut cancel = false;
+    let width = (ctx.screen_rect().width() * 0.4).clamp(420.0, 640.0);
+
+    egui::Window::new("This replacement does not match")
+        .collapsible(false)
+        .resizable(false)
+        .default_width(width)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.set_max_width(width);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "{} - the DDS you chose is not the same shape as the texture it replaces.",
+                        conflict.name
+                    ))
+                    .color(COLOR_TEXT)
+                    .size(13.0),
+                )
+                .wrap(),
+            );
+            ui.add_space(8.0);
+
+            let row = |ui: &mut egui::Ui, label: &str, original: String, received: String, differs: bool| {
+                ui.label(egui::RichText::new(label).color(COLOR_TEXT_SECONDARY).size(12.0));
+                ui.label(egui::RichText::new(original).color(COLOR_TEXT).size(13.0));
+                let color = if differs { COLOR_ACCENT_ORANGE } else { COLOR_TEXT };
+                let mut text = egui::RichText::new(received).color(color).size(13.0);
+                if differs {
+                    text = text.strong();
+                }
+                ui.label(text);
+                ui.end_row();
+            };
+            egui::Grid::new("replace_conflict_grid")
+                .num_columns(3)
+                .spacing([28.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("");
+                    ui.label(egui::RichText::new("ORIGINAL").color(COLOR_LABEL_BLUE).size(10.5).strong());
+                    ui.label(egui::RichText::new("YOUR DDS").color(COLOR_LABEL_BLUE).size(10.5).strong());
+                    ui.end_row();
+                    row(
+                        ui,
+                        "Size",
+                        format!("{} x {}", conflict.original.width, conflict.original.height),
+                        format!("{} x {}", conflict.received.width, conflict.received.height),
+                        conflict.size_differs,
+                    );
+                    row(
+                        ui,
+                        "Mipmaps",
+                        conflict.original.mips.to_string(),
+                        conflict.received.mips.to_string(),
+                        conflict.mips_differ,
+                    );
+                    row(
+                        ui,
+                        "Compression",
+                        conflict.original.format.clone(),
+                        conflict.received.format.clone(),
+                        conflict.format_differs,
+                    );
+                });
+            ui.add_space(10.0);
+
+            let explanation = if conflict.can_override() {
+                let mut text = String::from(
+                    "Allowing it rewrites the matching record fields when you save, and the change stays undoable until then. ",
+                );
+                if conflict.size_differs || conflict.mips_differ {
+                    text.push_str("This turns on \"Allow a different size and mip count\" in Tweaks. ");
+                } else if conflict.is_streamtex {
+                    text.push_str("This turns on \"Allow different compression and size for .streamtex records\" in Tweaks. ");
+                } else {
+                    text.push_str("This turns on \"Allow different compression for .textures\" in Tweaks. ");
+                }
+                if conflict.is_streamtex {
+                    text.push_str("The paired .textures auto-patch is enabled too, so the record offsets stay correct.");
+                }
+                text
+            } else {
+                "Volume (3D) textures cannot change their size or depth. Export the texture again and edit that strip, or match the original exactly.".to_string()
+            };
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(explanation)
+                        .color(COLOR_TEXT_SECONDARY)
+                        .size(12.0),
+                )
+                .wrap(),
+            );
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if gradient_button(ui, true, "Cancel", Vec2::new(96.0, 28.0), COLOR_GRAD_GRAY_BOTTOM)
+                    .clicked()
+                {
+                    cancel = true;
+                }
+                if conflict.can_override()
+                    && gradient_button(
+                        ui,
+                        true,
+                        "Allow and replace",
+                        Vec2::new(160.0, 28.0),
+                        COLOR_GRAD_ORANGE_BOTTOM,
+                    )
+                    .clicked()
+                {
+                    accept = true;
+                }
+            });
+        });
+
+    if accept {
+        state.accept_conflict();
+    } else if cancel || !open {
+        state.x.conflict = None;
     }
 }
 
@@ -537,21 +681,19 @@ fn draw_multi_file_groups(state: &mut AppState, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let group_count = state.batch_replace_groups.len();
-            for group_index in 0..group_count {
-                let tab_id = state.batch_replace_groups[group_index].tab_id;
-                let tab_name = state.batch_replace_groups[group_index].tab_name.clone();
-                let (status_text, status_color) =
-                    match &state.batch_replace_groups[group_index].status {
-                        BatchMultiStatus::Pending => ("Pending".to_string(), COLOR_TEXT_SECONDARY),
-                        BatchMultiStatus::Applied { count } => {
-                            (format!("Saved {count} replacement(s)"), COLOR_LABEL_BLUE)
-                        }
-                        BatchMultiStatus::Error(message) => {
-                            (format!("Error: {message}"), COLOR_ACCENT_ORANGE)
-                        }
-                    };
-                let row_count = state.batch_replace_groups[group_index].entries.len();
+            for group in &mut state.batch_replace_groups {
+                let tab_id = group.tab_id;
+                let tab_name = group.tab_name.clone();
+                let (status_text, status_color) = match &group.status {
+                    BatchMultiStatus::Pending => ("Pending".to_string(), COLOR_TEXT_SECONDARY),
+                    BatchMultiStatus::Applied { count } => {
+                        (format!("Saved {count} replacement(s)"), COLOR_LABEL_BLUE)
+                    }
+                    BatchMultiStatus::Error(message) => {
+                        (format!("Error: {message}"), COLOR_ACCENT_ORANGE)
+                    }
+                };
+                let row_count = group.entries.len();
 
                 egui::CollapsingHeader::new(format!("{tab_name} ({row_count})"))
                     .id_salt(("batch_multi_group", tab_id))
@@ -564,7 +706,7 @@ fn draw_multi_file_groups(state: &mut AppState, ui: &mut egui::Ui) {
                         );
                         ui.add_space(4.0);
 
-                        let entries = &mut state.batch_replace_groups[group_index].entries;
+                        let entries = &mut group.entries;
                         for entry in entries.iter_mut() {
                             ui.horizontal(|ui| {
                                 ui.checkbox(&mut entry.included, "")
@@ -656,12 +798,12 @@ fn draw_batch_replace_dialog(state: &mut AppState, ctx: &egui::Context) {
         .collapsible(false)
         .resizable(true)
         .title_bar(false)
-        .default_width(560.0)
-        .default_height(600.0)
+        .default_width((ctx.screen_rect().width() * 0.42).clamp(480.0, 760.0))
+        .default_height((ctx.screen_rect().height() * 0.78).clamp(360.0, 920.0))
         .min_width(480.0)
         .min_height(360.0)
-        .max_width(620.0)
-        .max_height(840.0)
+        .max_width((ctx.screen_rect().width() * 0.42).clamp(480.0, 760.0).max(620.0))
+        .max_height((ctx.screen_rect().height() - 40.0).clamp(360.0, 1000.0))
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .frame(
             egui::Frame::none()
@@ -1893,6 +2035,45 @@ fn draw_status_bar(state: &AppState, ctx: &egui::Context) {
                             .color(COLOR_TEXT_SECONDARY)
                             .size(12.0),
                     );
+                    let modified = tab.replace_backups.len();
+                    if modified > 0 {
+                        ui.label(
+                            egui::RichText::new(format!("Modified: {modified} (unsaved)"))
+                                .color(COLOR_ACCENT_ORANGE)
+                                .size(12.0),
+                        );
+                    }
+                    if state.has_multi_selection() {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Selected: {}",
+                                state.selected_indices().len()
+                            ))
+                            .color(COLOR_LABEL_BLUE)
+                            .size(12.0),
+                        );
+                    }
+                    // Latest log line: click the Logs button on the rail for the full history.
+                    if let Some(last) = state.logs.last() {
+                        let full = last.as_str();
+                        let shown: String = full.chars().take(90).collect();
+                        let text = if full.chars().count() > 90 {
+                            format!("{shown}...")
+                        } else {
+                            shown
+                        };
+                        ui.add_space(12.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(text)
+                                    .color(COLOR_TEXT_SECONDARY)
+                                    .size(12.0),
+                            )
+                            .truncate()
+                            .sense(Sense::hover()),
+                        )
+                        .on_hover_text(full);
+                    }
                 });
             });
         });
